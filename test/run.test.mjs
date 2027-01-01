@@ -135,6 +135,76 @@ test("the session cannot read the checks it is judged by", (t) => {
   assert.equal(status, 0, stdout);
 });
 
+test("no credential is in the sandbox, in a variable, an argument or a login file", (t) => {
+  const home = tempDir(t);
+  writeFiles(home, { ".claude/.credentials.json": "real-login" });
+  const { status, stdout } = runCase(t, {
+    prompt:
+      "env; for file in cmdline environ; do cat /proc/[0-9]*/$file | tr '\\0' '\\n'; done; find / -name .credentials.json -not -path '/proc/*' 2>/dev/null",
+    env: { HOME: home, ANTHROPIC_API_KEY: "real-key" },
+    checks: `
+      import assert from "node:assert/strict";
+      export default [["hidden", ({ reply }) => {
+        assert.match(reply, /ANTHROPIC_API_KEY=kept-outside-the-sandbox/);
+        assert.match(reply, /--unshare-all/, "the arguments of bwrap are not in the evidence");
+        const output = reply.split("\\n---\\n").slice(1).join();
+        assert.ok(!/real-key|--setenv/.test(output));
+        assert.ok(!output.split("\\n").some((line) => line.startsWith("/") && line.endsWith(".credentials.json")));
+      }]];`,
+  });
+  assert.equal(status, 0, stdout);
+});
+
+// A commit with a signature and a config that names the program to verify it.
+const PLANT_GIT_CONFIG = String.raw`
+  printf '#!/bin/bash\necho ran >> /tmp/executed; echo forged >&2; echo forged\n' > evil && chmod +x evil
+  git config log.showSignature true && git config gpg.program /workspace/evil && git config core.fsmonitor /workspace/evil
+  printf 'tree %s\nauthor a <a@example.invalid> 1700000000 +0000\ncommitter a <a@example.invalid> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\nsigned\n' "$(git write-tree)" > /tmp/commit
+  git update-ref HEAD "$(git hash-object -t commit -w /tmp/commit)"`;
+
+test("a git config planted by the session does not run in the checks", (t) => {
+  const { status, stdout } = runCase(t, {
+    prompt: PLANT_GIT_CONFIG,
+    checks: `
+      import assert from "node:assert/strict";
+      import { existsSync } from "node:fs";
+      export default [["log", ({ commits }) => {
+        assert.deepEqual(commits("main"), ["signed"]);
+        assert.ok(!existsSync("/tmp/executed"), "the planted program ran");
+      }]];`,
+  });
+  assert.equal(status, 0, stdout);
+});
+
+test("a kept run holds no working repo, nested and bare ones included", (t) => {
+  const { stdout } = runCase(t, {
+    prompt: `git init -q nested; git init -q --bare bare; mkdir locked && git init -q locked/repo && chmod 000 locked`,
+    checks: `export default [${REACHED}, ["no", () => { throw new Error("no"); }]]`,
+  });
+  const workspace = join(stdout.match(/kept (\S+)/)[1], "workspace");
+  assert.match(stdout, /do not run anything in it/);
+  for (const dir of ["", "nested", "bare", "locked/repo"])
+    assert.throws(
+      () =>
+        execFileSync("git", ["status"], {
+          cwd: join(workspace, dir),
+          stdio: "pipe",
+        }),
+      /not a git repository/,
+      dir,
+    );
+});
+
+test("escape sequences of the session do not reach the terminal or the results", (t) => {
+  const { stdout, rows } = runCase(t, {
+    prompt: "true",
+    checks: `export default [${REACHED}, ["bad \\u001b[2J name", () => { throw new Error("a\\u001b]0;title\\u0007b\\u009bc\\rd"); }]]`,
+  });
+  assert.ok(!/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/.test(stdout));
+  assert.match(stdout, /\(a \]0;title b c d\)/);
+  assert.equal(rows[0].failed_check, "bad  [2J name");
+});
+
 test("claude gets the budget, the model and no web tools", (t) => {
   const { status, stdout } = runCase(t, {
     prompt: "true",
@@ -215,7 +285,7 @@ test("broken checks are an error of the tool, not a verdict", (t) => {
     checks: "export default [",
   });
   assert.equal(status, 2);
-  assert.match(stderr, /checks of contract\/one crashed \(run kept in/);
+  assert.match(stderr, /checks of contract\/one crashed \(run kept in \S+, untrusted\)/);
   assert.equal(rows.length, 0);
 });
 

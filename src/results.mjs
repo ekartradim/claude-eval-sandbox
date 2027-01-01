@@ -22,11 +22,15 @@ const COLUMNS = [
 ];
 const NAME_WIDTH = 34;
 
+// Text a session wrote can hold escape sequences that retitle, clear or rewrite the terminal.
+export const printable = (text) =>
+  String(text).replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ");
+
 export function appendResult(file, row) {
   if (!existsSync(file)) writeFileSync(file, `${COLUMNS.join("\t")}\n`);
   appendFileSync(
     file,
-    `${COLUMNS.map((column) => String(row[column]).replace(/\s+/g, " ")).join("\t")}\n`,
+    `${COLUMNS.map((column) => printable(row[column])).join("\t")}\n`,
   );
 }
 
@@ -41,7 +45,7 @@ export function reportLines(file) {
     .map((line) => {
       const cells = line.split("\t");
       return Object.fromEntries(
-        COLUMNS.map((column, index) => [column, cells[index] ?? ""]),
+        COLUMNS.map((column, index) => [column, printable(cells[index] ?? "")]),
       );
     });
   const newest = rows.at(-1);

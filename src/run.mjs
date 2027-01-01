@@ -3,19 +3,22 @@
 
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { allowedTargets, startProxy } from "./proxy.mjs";
-import { appendResult } from "./results.mjs";
+import { apiAccess, startProxy } from "./proxy.mjs";
+import { appendResult, printable } from "./results.mjs";
 import {
   assertSandboxWorks,
   proxySocketPath,
@@ -87,7 +90,19 @@ function skillRevision(skillDir, suite, resultsFile) {
   }
 }
 
-async function runOnce(suite, caseName, { plugin, skills, model }) {
+// A kept run is there to be looked at, and git in a repo the session wrote runs what its config
+// names, already on `git status`. Without a HEAD and a .git no folder is a repo.
+function disarmRepos(dir) {
+  chmodSync(dir, 0o700);
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) disarmRepos(path);
+    if (entry.name === ".git" || entry.name === "HEAD")
+      renameSync(path, join(dir, `untrusted-${entry.name}-${randomUUID()}`));
+  }
+}
+
+async function runOnce(suite, caseName, { plugin, skills, model, access }) {
   const caseDir = join(suite, "cases", caseName);
   const settingsFile = join(caseDir, "case.json");
   const settings = existsSync(settingsFile)
@@ -118,10 +133,12 @@ async function runOnce(suite, caseName, { plugin, skills, model }) {
       stdoutFile,
       stderrFile,
     });
-    if (exitCode !== 0)
+    if (exitCode !== 0) {
+      disarmRepos(dirs.workspace);
       throw new Error(
-        `${purpose} of ${caseName} crashed (run kept in ${out}): ${readFileSync(stderrFile, "utf8").trim()}`,
+        `${purpose} of ${caseName} crashed (run kept in ${out}, untrusted): ${printable(readFileSync(stderrFile, "utf8")).trim()}`,
       );
+    }
     return readFileSync(stdoutFile, "utf8").trim();
   };
   const workspaceMount = { from: dirs.workspace, to: WORKSPACE, write: true };
@@ -155,7 +172,7 @@ async function runOnce(suite, caseName, { plugin, skills, model }) {
   const transcriptFile = join(dirs.run, "transcript.jsonl");
   const proxy = await startProxy(
     proxySocketPath(dirs.proxy),
-    allowedTargets(process.env.ANTHROPIC_BASE_URL),
+    access,
   );
   const started = Date.now();
   try {
@@ -181,7 +198,11 @@ async function runOnce(suite, caseName, { plugin, skills, model }) {
       {
         mounts: sessionMounts,
         pathDirs,
-        env: { EVAL_DATA: "/eval/data", EVAL_LOG: "/eval/log/cli.jsonl" },
+        env: {
+          ...access.placeholder,
+          EVAL_DATA: "/eval/data",
+          EVAL_LOG: "/eval/log/cli.jsonl",
+        },
         proxySocketDir: dirs.proxy,
         withClaude: true,
         timeoutSeconds: settings.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS,
@@ -206,7 +227,7 @@ async function runOnce(suite, caseName, { plugin, skills, model }) {
       `${SUITE_INSIDE}/cases/${caseName}/checks.mjs`,
     ],
     [
-      workspaceMount,
+      { from: dirs.workspace, to: WORKSPACE },
       { from: dirs.seed, to: "/eval/seed" },
       { from: dirs.log, to: "/eval/log" },
       { from: dirs.run, to: "/eval/run" },
@@ -235,13 +256,14 @@ async function runOnce(suite, caseName, { plugin, skills, model }) {
     (event) => event.type === "result",
   )?.total_cost_usd;
   if (verdict === "pass") rmSync(out, { recursive: true, force: true });
+  else disarmRepos(dirs.workspace);
   return {
     verdict,
     failedCheck,
     lines,
     seconds,
     usedModel,
-    cost: cost === undefined ? "" : cost.toFixed(2),
+    cost: typeof cost === "number" ? cost.toFixed(2) : "",
     out,
   };
 }
@@ -255,6 +277,7 @@ export async function runSuite(
   const suite = resolve(suitePath);
   const resultsFile = resolve(results ?? join(suite, "results.tsv"));
   const cases = casesMatching(suite, selector);
+  const access = apiAccess(process.env);
   assertSandboxWorks();
   const revision = skillRevision(resolve(plugin ?? skills), suite, resultsFile);
   let everyRunPassed = true;
@@ -262,7 +285,7 @@ export async function runSuite(
     // Repeats of one case run side by side; cases run one after another to stay under rate limits.
     const runs = await Promise.allSettled(
       Array.from({ length: repeat }, () =>
-        runOnce(suite, caseName, { plugin, skills, model }),
+        runOnce(suite, caseName, { plugin, skills, model, access }),
       ),
     );
     const [category, name] = caseName.split("/");
@@ -286,8 +309,11 @@ export async function runSuite(
       );
       if (run.verdict !== "pass")
         console.log(
-          [...run.lines, `kept ${run.out}`]
-            .map((line) => `    ${line}`)
+          [
+            ...run.lines,
+            `kept ${run.out} (written by the session: do not run anything in it)`,
+          ]
+            .map((line) => `    ${printable(line)}`)
             .join("\n"),
         );
       everyRunPassed &&= run.verdict === "pass";

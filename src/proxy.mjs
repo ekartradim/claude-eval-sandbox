@@ -1,57 +1,127 @@
-// The only way out of a sandboxed session: an HTTP CONNECT proxy on a unix socket. The sandbox has
-// no network of its own, so a host that is not on the list cannot be reached at all, whatever
-// program inside asks for it. Refused hosts are kept: a case can check what the session tried.
+// The only way out of a sandboxed session: one HTTP server on a unix socket, outside the sandbox.
+//
+// It is a gateway for the model API. The credential stays on this side: the session holds a
+// placeholder, and whatever it sends as a credential is replaced here. So a hijacked session has no
+// key to read, and cannot use the API as a way out with a key of its own.
+//
+// It is also the session's proxy for everything else, and as such it only refuses. Refused hosts are
+// kept: a case can check what the session tried to reach.
 
-import { createServer } from "node:http";
-import { connect } from "node:net";
+import { createServer, request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 
-const HTTPS_PORT = 443;
-// Model calls, and the refresh of a claude.ai or Console login.
-const ANTHROPIC_HOSTS = ["api.anthropic.com", "platform.claude.com"];
+const DEFAULT_API = "https://api.anthropic.com";
+// What a session needs. Anything else the credential could do on the API stays out of reach.
+const API_PATHS = new Set(["/v1/messages", "/v1/messages/count_tokens"]);
+const PLACEHOLDER = "kept-outside-the-sandbox";
+// In Claude Code's own order of precedence.
+const CREDENTIALS = [
+  {
+    variable: "ANTHROPIC_AUTH_TOKEN",
+    header: "authorization",
+    prefix: "Bearer ",
+  },
+  { variable: "ANTHROPIC_API_KEY", header: "x-api-key", prefix: "" },
+  {
+    variable: "CLAUDE_CODE_OAUTH_TOKEN",
+    header: "authorization",
+    prefix: "Bearer ",
+  },
+];
+// The session's own credentials, and headers that belong to one connection only.
+const DROPPED_HEADERS = [
+  "authorization",
+  "x-api-key",
+  "host",
+  "connection",
+  "keep-alive",
+  "transfer-encoding",
+  "expect",
+  "upgrade",
+];
 
-export function allowedTargets(gatewayUrl) {
-  const targets = ANTHROPIC_HOSTS.map((host) => `${host}:${HTTPS_PORT}`);
-  if (gatewayUrl) {
-    const gateway = new URL(gatewayUrl);
-    if (gateway.protocol !== "https:")
-      throw new Error(
-        "ANTHROPIC_BASE_URL must be https to pass the sandbox proxy",
-      );
-    targets.push(`${gateway.hostname}:${gateway.port || HTTPS_PORT}`);
+// Reads the credential from the environment. Returns { api, headers, placeholder }; `placeholder`
+// is the variable the session gets instead. The login file of `claude` is never used: it is a
+// personal, long-lived credential that an unattended eval has no business with.
+export function apiAccess(env) {
+  const credential = CREDENTIALS.find(({ variable }) => env[variable]);
+  if (!credential)
+    throw new Error(
+      "no credential: set ANTHROPIC_API_KEY, or CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`",
+    );
+  const headers = {};
+  for (const line of (env.ANTHROPIC_CUSTOM_HEADERS ?? "").split("\n")) {
+    const colon = line.indexOf(":");
+    if (colon < 1) continue;
+    headers[line.slice(0, colon).trim().toLowerCase()] = line
+      .slice(colon + 1)
+      .trim();
   }
-  return new Set(targets);
+  headers[credential.header] = credential.prefix + env[credential.variable];
+  return {
+    api: new URL(env.ANTHROPIC_BASE_URL || DEFAULT_API),
+    headers,
+    placeholder: { [credential.variable]: PLACEHOLDER },
+  };
 }
 
 // Resolves to { refusedHosts, close } once the socket accepts connections.
-export async function startProxy(socketPath, targets) {
+export async function startProxy(socketPath, { api, headers }) {
   const refusedHosts = new Set();
+  const sendRequest = api.protocol === "https:" ? httpsRequest : httpRequest;
+
   const server = createServer((request, response) => {
-    // Plain http is never needed for the API.
-    refusedHosts.add(request.headers.host ?? "unknown");
-    response.writeHead(403).end("blocked by the eval sandbox\n");
-  });
-  server.on("connect", (request, client, head) => {
-    client.on("error", () => client.destroy());
-    if (!targets.has(request.url)) {
-      refusedHosts.add(request.url.replace(/:\d+$/, ""));
-      client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+    const isForApi = request.url.startsWith("/");
+    // Otherwise a full URL: the session used this server as its proxy for plain http.
+    if (!isForApi)
+      refusedHosts.add(
+        URL.canParse(request.url) ? new URL(request.url).hostname : request.url,
+      );
+    if (
+      !isForApi ||
+      request.method !== "POST" ||
+      !API_PATHS.has(request.url.split("?")[0])
+    ) {
+      response.writeHead(403).end("blocked by the eval sandbox\n");
       return;
     }
-    const portStart = request.url.lastIndexOf(":");
-    const upstream = connect(
-      Number(request.url.slice(portStart + 1)),
-      request.url.slice(0, portStart),
-      () => {
-        client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-        upstream.write(head);
-        upstream.pipe(client).pipe(upstream);
+
+    const forwarded = { ...request.headers };
+    for (const name of DROPPED_HEADERS) delete forwarded[name];
+    const upstream = sendRequest(
+      {
+        hostname: api.hostname,
+        port: api.port || undefined,
+        path: api.pathname.replace(/\/$/, "") + request.url,
+        method: "POST",
+        headers: { ...forwarded, ...headers },
+      },
+      (answer) => {
+        response.writeHead(answer.statusCode, answer.headers);
+        answer.on("error", () => response.destroy()).pipe(response);
       },
     );
-    upstream.on("error", () => client.destroy());
-    client.on("close", () => upstream.destroy());
+    upstream.on("error", (error) => {
+      if (response.headersSent) response.destroy();
+      else response.writeHead(502).end(`model API: ${error.code}\n`);
+    });
+    response.on("close", () => upstream.destroy());
+    request.pipe(upstream);
   });
+  server.on("connect", (request, client) => {
+    client.on("error", () => client.destroy());
+    refusedHosts.add(request.url.replace(/:\d+$/, ""));
+    client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+  });
+
   await new Promise((resolve, reject) =>
     server.once("error", reject).listen(socketPath, resolve),
   );
-  return { refusedHosts, close: () => server.close() };
+  return {
+    refusedHosts,
+    close: () => {
+      server.close();
+      server.closeAllConnections();
+    },
+  };
 }

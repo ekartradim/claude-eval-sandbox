@@ -2,10 +2,10 @@
 
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { allowedTargets, startProxy } from "../src/proxy.mjs";
+import { apiAccess, startProxy } from "../src/proxy.mjs";
 import { proxySocketPath, runSandboxed, WORKSPACE } from "../src/sandbox.mjs";
 import { cli, tempDir, writeFiles } from "./helpers.mjs";
 
@@ -41,72 +41,81 @@ test("exec passes the exit code on", (t) => {
   assert.equal(cli(t, ["exec", "--", "bash", "-c", "exit 7"]).status, 7);
 });
 
-test("through the bridge, an allowed host is reached and every other one is refused and recorded", async (t) => {
+test("through the bridge, only the model API is reached, with the credential of the host", async (t) => {
   const dir = tempDir(t);
   for (const name of ["workspace", "proxy"]) mkdirSync(join(dir, name));
-  const echo = createServer((socket) =>
-    socket.on("error", () => {}).pipe(socket),
-  );
-  await new Promise((resolve) => echo.listen(0, "127.0.0.1", resolve));
-  t.after(() => echo.close());
-  const allowed = `127.0.0.1:${echo.address().port}`;
-  const proxy = await startProxy(
-    proxySocketPath(join(dir, "proxy")),
-    new Set([allowed]),
-  );
+  const received = [];
+  const api = createServer((request, response) => {
+    received.push({ url: request.url, headers: request.headers });
+    request.pipe(response);
+  });
+  await new Promise((resolve) => api.listen(0, "127.0.0.1", resolve));
+  t.after(() => api.close());
+  const access = apiAccess({
+    ANTHROPIC_API_KEY: "real-key",
+    ANTHROPIC_BASE_URL: `http://127.0.0.1:${api.address().port}/gateway/`,
+    ANTHROPIC_CUSTOM_HEADERS: "X-Team: evals",
+  });
+  const proxy = await startProxy(proxySocketPath(join(dir, "proxy")), access);
   t.after(() => proxy.close());
 
-  writeFiles(join(dir, "workspace"), {
-    "probe.mjs": `
-      import { connect } from "node:net";
-      const { port } = new URL(process.env.HTTPS_PROXY);
-      const ask = (target, body) => new Promise((resolve) => {
-        let answer = "";
-        const socket = connect(Number(port), "127.0.0.1", () => socket.write("CONNECT " + target + " HTTP/1.1\\r\\nHost: " + target + "\\r\\n\\r\\n"));
-        socket.on("data", (chunk) => {
-          if (answer === "" && String(chunk).includes(" 200 ")) socket.write(body);
-          answer += chunk;
-          if (answer.includes(body)) socket.destroy();
-        });
-        socket.on("close", () => resolve(answer.replace(/\\r\\n/g, " ").trim()));
-      });
-      console.log(await ask("${allowed}", "ping"));
-      console.log(await ask("example.net:443", "ping"));
-      console.log(await ask("api.anthropic.com:22", "ping"));`,
-  });
+  const script = `
+    call() { curl -s -w ' %{http_code}\\n' "$@"; }
+    call "$ANTHROPIC_BASE_URL/v1/messages?beta=true" -d ping -H 'x-api-key: own-key' -H 'authorization: Bearer own' -H 'anthropic-beta: b1'
+    for path in /v1/files /v1/messages/../files /v1/messages/batches; do
+      call --path-as-is "$ANTHROPIC_BASE_URL$path" -d ping | tail -n 1
+    done
+    call "$ANTHROPIC_BASE_URL/v1/messages" | tail -n 1
+    call http://plain.example.net/x | tail -n 1
+    curl -s -w 'connect %{http_connect}\\n' https://tls.example.net
+    curl -s -w 'connect %{http_connect}\\n' https://api.anthropic.com
+    curl -s --noproxy '*' https://direct.example.net; echo "curl $?"`;
   const stdoutFile = join(dir, "out.txt");
-  const exitCode = await runSandboxed(["node", "probe.mjs"], {
+  await runSandboxed(["bash", "-c", script], {
     mounts: [{ from: join(dir, "workspace"), to: WORKSPACE }],
     proxySocketDir: join(dir, "proxy"),
     timeoutSeconds: TIMEOUT_SECONDS,
     stdoutFile,
   });
-  assert.equal(exitCode, 0);
+  const CONNECT_REFUSED = "connect 403";
+  const NO_DNS = "curl 6";
   assert.deepEqual(readFileSync(stdoutFile, "utf8").trim().split("\n"), [
-    "HTTP/1.1 200 Connection Established  ping",
-    "HTTP/1.1 403 Forbidden",
-    "HTTP/1.1 403 Forbidden",
+    "ping 200",
+    ...Array(5).fill(" 403"),
+    CONNECT_REFUSED,
+    CONNECT_REFUSED,
+    NO_DNS,
   ]);
   assert.deepEqual(
     [...proxy.refusedHosts],
-    ["example.net", "api.anthropic.com"],
+    ["plain.example.net", "tls.example.net", "api.anthropic.com"],
   );
+  assert.equal(received.length, 1);
+  const [{ url, headers }] = received;
+  assert.equal(url, "/gateway/v1/messages?beta=true");
+  assert.equal(headers["x-api-key"], "real-key");
+  assert.equal(headers.authorization, undefined);
+  assert.equal(headers["anthropic-beta"], "b1");
+  assert.equal(headers["x-team"], "evals");
 });
 
-test("the proxy lets out the API, and a gateway only over https", () => {
-  assert.deepEqual(
-    [...allowedTargets()],
-    ["api.anthropic.com:443", "platform.claude.com:443"],
-  );
-  assert.ok(
-    allowedTargets("https://gateway.example.com:8443/v1").has(
-      "gateway.example.com:8443",
-    ),
-  );
-  assert.throws(() => allowedTargets("http://localhost:4000"), /must be https/);
+test("the credential follows the order of precedence of claude", () => {
+  const all = {
+    ANTHROPIC_AUTH_TOKEN: "a",
+    ANTHROPIC_API_KEY: "b",
+    CLAUDE_CODE_OAUTH_TOKEN: "c",
+  };
+  assert.deepEqual(apiAccess(all).headers, { authorization: "Bearer a" });
+  delete all.ANTHROPIC_AUTH_TOKEN;
+  assert.deepEqual(apiAccess(all).headers, { "x-api-key": "b" });
+  delete all.ANTHROPIC_API_KEY;
+  const { api, headers, placeholder } = apiAccess(all);
+  assert.deepEqual(headers, { authorization: "Bearer c" });
+  assert.equal(api.href, "https://api.anthropic.com/");
+  assert.deepEqual(Object.keys(placeholder), ["CLAUDE_CODE_OAUTH_TOKEN"]);
 });
 
-test("without a login the run stops with a reason", (t) => {
+test("without a credential the run stops with a reason", (t) => {
   const suite = tempDir(t);
   writeFiles(suite, {
     "cases/a/b/prompt.md": "true",
@@ -122,5 +131,5 @@ test("without a login the run stops with a reason", (t) => {
     },
   );
   assert.equal(status, 2);
-  assert.match(stderr, /no Claude login/);
+  assert.match(stderr, /no credential/);
 });

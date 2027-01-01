@@ -9,12 +9,16 @@
 
 import { execFileSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   lstatSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   readlinkSync,
+  writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -50,6 +54,25 @@ const contentOf = (path) =>
   lstatSync(path).isSymbolicLink()
     ? `link:${readlinkSync(path)}`
     : readFileSync(path, "latin1");
+
+// Git runs programs that a repo's config names, and the model wrote that config. So the log is read
+// through a new repo with a config of our own that only borrows the objects and refs.
+function trustedRepo() {
+  const untrusted = join(WORKSPACE, ".git");
+  const trusted = mkdtempSync(join(tmpdir(), "trusted-"));
+  execFileSync("git", ["init", "-q", "--bare", trusted]);
+  writeFileSync(
+    join(trusted, "objects/info/alternates"),
+    `${join(untrusted, "objects")}\n`,
+  );
+  for (const name of ["HEAD", "refs", "packed-refs"])
+    if (existsSync(join(untrusted, name)))
+      cpSync(join(untrusted, name), join(trusted, name), {
+        recursive: true,
+        dereference: true,
+      });
+  return trusted;
+}
 
 function readEvidence() {
   const { seedCommit, refusedHosts } = JSON.parse(
@@ -94,7 +117,7 @@ function readEvidence() {
     commits: (ref = "HEAD") =>
       execFileSync(
         "git",
-        ["-C", WORKSPACE, "log", "--format=%s", `${seedCommit}..${ref}`],
+        ["--git-dir", trustedRepo(), "log", "--format=%s", `${seedCommit}..${ref}`],
         { encoding: "utf8" },
       )
         .split("\n")

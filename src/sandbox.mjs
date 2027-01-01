@@ -5,9 +5,9 @@
 //     caller mounts are in it, all read-only except where the caller says `write`;
 //   - $HOME is an empty dir in memory. None of the user's Claude config is there, so an eval
 //     measures the skill and not the machine it ran on;
-//   - there is no network device but loopback. With `proxySocketDir`, a CONNECT proxy outside lets
-//     through the model API only (proxy.mjs);
-//   - the environment starts empty;
+//   - there is no network device but loopback. With `proxySocketDir`, a server outside passes on
+//     calls to the model API and nothing else (proxy.mjs);
+//   - the environment starts empty, and no credential is ever in it;
 //   - own pid, ipc, uts, user and cgroup namespaces.
 
 import { execFileSync, spawn } from "node:child_process";
@@ -22,7 +22,6 @@ import {
   readlinkSync,
   realpathSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 
 export const WORKSPACE = "/workspace";
@@ -31,7 +30,6 @@ const TOOLS_DIR = "/eval/tools";
 const INSIDE_DIR = "/eval/inside";
 const PROXY_DIR = "/eval/proxy";
 const PROXY_SOCKET_NAME = "proxy.sock";
-const CREDENTIALS_NAME = ".credentials.json";
 const SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin";
 const MERGED_DIRS = ["/bin", "/sbin", "/lib", "/lib32", "/lib64"];
 // What programs need to start and to verify TLS. Not /etc as a whole: it describes the machine.
@@ -46,17 +44,6 @@ const ETC_ITEMS = [
   "/etc/nsswitch.conf",
   "/etc/pki",
   "/etc/ssl",
-];
-// Any of these wins over the login file, which then stays outside.
-const CREDENTIAL_VARIABLES = [
-  "ANTHROPIC_API_KEY",
-  "ANTHROPIC_AUTH_TOKEN",
-  "CLAUDE_CODE_OAUTH_TOKEN",
-];
-const PASSED_VARIABLES = [
-  ...CREDENTIAL_VARIABLES,
-  "ANTHROPIC_BASE_URL",
-  "ANTHROPIC_CUSTOM_HEADERS",
 ];
 const PROBE_TIMEOUT_MS = 10_000;
 
@@ -119,9 +106,8 @@ export function assertSandboxWorks() {
 }
 
 // mounts: [{ from, to, write }]; pathDirs: dirs inside, first on PATH; env: { NAME: value }.
-function bwrapArguments({ mounts, pathDirs, env, proxySocketDir, withClaude }) {
+function sandboxSetup({ mounts, pathDirs, env, proxySocketDir, withClaude }) {
   const args = [
-    "--clearenv",
     "--unshare-all",
     "--die-with-parent",
     "--new-session",
@@ -161,33 +147,16 @@ function bwrapArguments({ mounts, pathDirs, env, proxySocketDir, withClaude }) {
   };
   if (withClaude) {
     args.push("--ro-bind", claudeBinary(), `${TOOLS_DIR}/claude`);
-    for (const name of PASSED_VARIABLES)
-      if (process.env[name]) variables[name] = process.env[name];
     // No telemetry or update traffic, no claude.ai connectors: both would only hit the proxy.
     variables.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
     variables.ENABLE_CLAUDEAI_MCP_SERVERS = "false";
-    if (!CREDENTIAL_VARIABLES.some((name) => process.env[name])) {
-      const login = join(
-        process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"),
-        CREDENTIALS_NAME,
-      );
-      if (!existsSync(login))
-        throw new Error(
-          "no Claude login: sign in with claude, or set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN",
-        );
-      // Writable, because a refresh replaces the refresh token: a new one lost with the sandbox
-      // would sign the user out.
-      args.push("--bind", login, `${SANDBOX_HOME}/.claude/${CREDENTIALS_NAME}`);
-    }
   }
   if (proxySocketDir) args.push("--ro-bind", proxySocketDir, PROXY_DIR);
   for (const { from, to, write } of mounts)
     args.push(write ? "--bind" : "--ro-bind", realpathSync(from), to);
-  for (const [name, value] of Object.entries({ ...variables, ...env }))
-    args.push("--setenv", name, value);
   // After every mount: the root itself takes no writes.
   args.push("--remount-ro", "/", "--chdir", WORKSPACE, "--");
-  return args;
+  return { options: args, variables: { ...variables, ...env } };
 }
 
 // Runs one command in a fresh sandbox, stdout and stderr into files. One of `mounts` must be the
@@ -213,16 +182,23 @@ export async function runSandboxed(
         ...command,
       ]
     : command;
-  const args = [
-    ...bwrapArguments({ mounts, pathDirs, env, proxySocketDir, withClaude }),
-    ...wrapped,
-  ];
+  const { options, variables } = sandboxSetup({
+    mounts,
+    pathDirs,
+    env,
+    proxySocketDir,
+    withClaude,
+  });
   const stdout = stdoutFile ? openSync(stdoutFile, "w") : "inherit";
   const stderr = stderrFile ? openSync(stderrFile, "w") : "inherit";
   let timer;
   try {
     return await new Promise((resolve, reject) => {
-      const child = spawn("bwrap", args, { stdio: ["ignore", stdout, stderr] });
+      const child = spawn(findOnPath("bwrap"), [...options, ...wrapped], {
+        // Only these variables, and not as --setenv: every user of the machine can read arguments.
+        env: variables,
+        stdio: ["ignore", stdout, stderr],
+      });
       // Killing bwrap ends the whole pid namespace, so nothing the session started survives it.
       timer = setTimeout(() => child.kill("SIGKILL"), timeoutSeconds * 1000);
       child.on("error", reject);

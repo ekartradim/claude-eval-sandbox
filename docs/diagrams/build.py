@@ -50,7 +50,7 @@ def arrow(points, colour=SECONDARY, marker="arrow", dashed=False):
 text(32, 50, "One run: a session in one sandbox, its judge in another", size=25, fill=INK, family=HEADING, weight=500)
 
 panel(32, 84, 210, 222, "Case folder", ["prompt.md", "workspace/  the fixture", "bin/  fake CLIs", "data/  what they answer", "checks.mjs"], "written by you")
-panel(326, 84, 300, 222, "Sandbox 1: the session", ["claude -p, all permissions granted", "the skill or plugin, read-only", "fake CLIs first on PATH", "a home with only the Claude login", "no network device"], "bubblewrap", border=OLIVE)
+panel(326, 84, 300, 222, "Sandbox 1: the session", ["claude -p, all permissions granted", "the skill or plugin, read-only", "fake CLIs first on PATH", "empty home, a placeholder for the key", "no network device"], "bubblewrap", border=OLIVE)
 panel(710, 84, 238, 222, "Sandbox 2: the checks", ["changed files and commits", "transcript and reply", "calls to the fake CLIs", "hosts it tried to reach"], "no network, no login")
 
 arrow([(242, 180), (320, 180)])
@@ -60,7 +60,7 @@ arrow([(626, 180), (704, 180)])
 text(668, 170, "what it", size=12, fill=MUTED, anchor="middle")
 text(668, 198, "left behind", size=12, fill=MUTED, anchor="middle")
 
-panel(326, 380, 300, 108, "Proxy on the host", ["lets through listed hosts only"], "the only way out, a unix socket")
+panel(326, 380, 300, 108, "Proxy on the host", ["adds the key, passes model calls on"], "the only way out, a unix socket")
 arrow([(476, 306), (476, 374)])
 text(488, 345, "every connection", size=12, fill=MUTED)
 

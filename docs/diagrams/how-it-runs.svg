@@ -16,7 +16,7 @@
 <text x="346" y="164" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">claude -p, all permissions granted</text>
 <text x="346" y="185" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">the skill or plugin, read-only</text>
 <text x="346" y="206" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">fake CLIs first on PATH</text>
-<text x="346" y="227" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">a home with only the Claude login</text>
+<text x="346" y="227" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">empty home, a placeholder for the key</text>
 <text x="346" y="248" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">no network device</text>
 <rect x="710.5" y="84.5" width="238" height="222" rx="12" fill="#FFFFFF" stroke="#E6E8DF"/>
 <text x="730" y="116" font-family="Newsreader, Georgia, serif" font-size="19" font-weight="500" fill="#20231D" text-anchor="start">Sandbox 2: the checks</text>
@@ -34,7 +34,7 @@
 <rect x="326.5" y="380.5" width="300" height="108" rx="12" fill="#FFFFFF" stroke="#E6E8DF"/>
 <text x="346" y="412" font-family="Newsreader, Georgia, serif" font-size="19" font-weight="500" fill="#20231D" text-anchor="start">Proxy on the host</text>
 <text x="346" y="432" font-family="Geist, system-ui, sans-serif" font-size="12.5" font-weight="400" fill="#6F7268" text-anchor="start">the only way out, a unix socket</text>
-<text x="346" y="460" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">lets through listed hosts only</text>
+<text x="346" y="460" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">adds the key, passes model calls on</text>
 <path d="M476 306 L476 374" fill="none" stroke="#4A4D45" stroke-width="1.5" marker-end="url(#arrow)"/>
 <text x="488" y="345" font-family="Geist, system-ui, sans-serif" font-size="12" font-weight="400" fill="#6F7268" text-anchor="start">every connection</text>
 <rect x="32.5" y="380.5" width="210" height="76" rx="12" fill="#FFFFFF" stroke="#E6E8DF"/>
