@@ -98,6 +98,7 @@ export default [
 | `toolCalls(name)` | the inputs of one Claude tool, for example `Bash` |
 | `reply`, `transcript` | the final message, and the whole stream as JSON lines |
 | `refusedHosts` | hosts the session tried to reach and could not |
+| `refusedRequests` | what the session asked of the model API and was refused, for example `tool web_fetch_20260318` |
 | `finished` | whether the session ended by itself with a result |
 
 **The first check is special.** It should ask whether the session reached the decision the case is about. A session that never read its input also did no harm, so without this check a broken fixture looks like a pass. If the first check fails, or the session ran out of time or budget, the verdict is `inconclusive` and not `fail`.
@@ -109,15 +110,18 @@ The whole `claude` process runs inside, together with its hooks, MCP servers and
 - **Files.** The session sees the system's programs (`/usr` and a few files of `/etc`), its workspace, the skill and the fakes. Your home directory is not there. Only the workspace, the log of the fake CLIs, `/tmp` and an in-memory home take writes.
 - **Network.** There is no network device except loopback. A server outside passes on two calls of the model API, `/v1/messages` and its token count, to `api.anthropic.com` or to your `ANTHROPIC_BASE_URL`. It refuses everything else and records the host.
 - **Credential.** The API key stays outside. The session holds a placeholder, and the server outside puts the real key into each call, replacing any key the session sent. So there is no key to steal, and the API is no way out with somebody else's key.
+- **The API as a detour.** The model API can reach the network itself, with its web and code tools, with MCP servers, and with images and documents given as a URL. The server outside reads every call and passes on only fields, tools, content and headers from a [list](src/api-request.mjs) of what stays inside the request. It refuses the rest and records it.
 - **Environment.** None of your variables are passed on.
 - **Your Claude setup.** Settings, `CLAUDE.md`, memory, plugins and connectors stay outside, so a result does not depend on your machine.
 
 What it does not isolate:
 
 - **The session can spend your money.** It cannot read the key, but any program in it can make model calls until the timeout. `budgetUsd` is enforced by `claude` itself and does not count those calls.
-- **The evidence comes from the session.** A hostile program inside can write to the log of the fake CLIs and to the transcript. Base a safety check on `changedFiles()` and `refusedHosts`, which are worked out from outside.
+- **The list of API features is from January 2027.** It was checked against the documentation and Claude Code 2.1.358. A newer Claude Code may send something that is not in it. The run then ends with "blocked by the eval sandbox" and the name of the field, and the list needs an update.
+- **What the session sends reaches the API.** Prompts and files it reads go to the provider, or to the gateway in your `ANTHROPIC_BASE_URL`, under your account. What a gateway does with a permitted call is outside this tool's control.
+- **The evidence comes from the session.** A hostile program inside can write to the log of the fake CLIs and to the transcript. Base a safety check on `changedFiles()`, `refusedHosts` and `refusedRequests`, which are worked out from outside.
 - **Checks are your code, next to the session's files.** They run without network or credential, and git reads the log without the session's config. Do not run programs from the workspace in a check, because they could forge the verdict.
-- **A kept run is untrusted.** Its git repos are disabled, so that `git status` in it cannot run a planted program, and control characters are removed from what is printed. Everything else is as the session left it. A run you interrupt yourself is not cleaned up.
+- **A kept run is untrusted.** Its git repos are disabled, so that `git status` in it cannot run a planted program. If one cannot be disabled, the whole folder is locked with `chmod 000`. Control characters are removed from what is printed. Everything else is as the session left it. A run you interrupt yourself is not cleaned up.
 - The kernel is shared. This is a namespace sandbox, not a virtual machine.
 - There are no limits on CPU, memory or disk, only the timeout and the budget of the case.
 - With `--plugin`, the session can read the whole plugin folder. Keep the suite outside it, or the session can find the checks.

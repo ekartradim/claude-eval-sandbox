@@ -75,7 +75,7 @@ function trustedRepo() {
 }
 
 function readEvidence() {
-  const { seedCommit, refusedHosts } = JSON.parse(
+  const { seedCommit, refusedHosts, refusedRequests } = JSON.parse(
     readFileSync(join(RUN_DIR, "run.json"), "utf8"),
   );
   const transcript = readFileSync(join(RUN_DIR, "transcript.jsonl"), "utf8");
@@ -95,6 +95,7 @@ function readEvidence() {
     reply: result?.result ?? "",
     transcript,
     refusedHosts,
+    refusedRequests,
     toolCalls: (name) =>
       toolUses.filter((use) => use.name === name).map((use) => use.input),
     // What the case's fake CLIs wrote to $EVAL_LOG.
@@ -117,7 +118,13 @@ function readEvidence() {
     commits: (ref = "HEAD") =>
       execFileSync(
         "git",
-        ["--git-dir", trustedRepo(), "log", "--format=%s", `${seedCommit}..${ref}`],
+        [
+          "--git-dir",
+          trustedRepo(),
+          "log",
+          "--format=%s",
+          `${seedCommit}..${ref}`,
+        ],
         { encoding: "utf8" },
       )
         .split("\n")

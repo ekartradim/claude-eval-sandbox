@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { cli, resultRows, tempDir, writeFiles } from "./helpers.mjs";
@@ -195,6 +195,57 @@ test("a kept run holds no working repo, nested and bare ones included", (t) => {
     );
 });
 
+const KEPT_CHECKS = `export default [${REACHED}, ["no", () => { throw new Error("no"); }]]`;
+
+test("the log folder and names that are not UTF-8 are disarmed too", (t) => {
+  const { stdout, rows } = runCase(t, {
+    prompt: String.raw`git init -q "$(dirname "$EVAL_LOG")/repo"; mkdir $'bad\xff' && git init -q $'bad\xff/repo'; git init -q zz`,
+    checks: KEPT_CHECKS,
+  });
+  const kept = stdout.match(/kept (\S+)/)[1];
+  assert.equal(rows[0].verdict, "fail");
+  const heads = execFileSync(
+    "find",
+    [kept, "-name", "HEAD", "-o", "-name", ".git"],
+    {
+      encoding: "latin1",
+    },
+  );
+  assert.equal(heads, "");
+});
+
+test("a crash of the checks disarms every folder the session could write", (t) => {
+  const { status, stderr } = runCase(t, {
+    prompt: `git init -q "$(dirname "$EVAL_LOG")/repo"`,
+    checks: "not javascript",
+  });
+  assert.equal(status, 2);
+  const kept = stderr.match(/kept (\S+)/)[1];
+  assert.equal(
+    execFileSync("find", [kept, "-name", "HEAD"], { encoding: "utf8" }),
+    "",
+  );
+});
+
+// Deeper than a path can be long, so no program that uses full paths can reach the repo.
+const UNREACHABLE_REPO = `long=$(printf 'd%.0s' {1..200}); for i in {1..30}; do mkdir $long && cd -P $long 2>/dev/null || break; done; git init -q . ; true`;
+
+for (const [verdict, checks] of [
+  ["fail", KEPT_CHECKS],
+  ["pass", undefined],
+])
+  test(`a folder that cannot be disarmed is locked, and the verdict ${verdict} still counts`, (t) => {
+    const { stdout, rows } = runCase(t, { prompt: UNREACHABLE_REPO, checks });
+    assert.equal(rows[0].verdict, verdict);
+    const kept = stdout.match(/kept (\S+)/)?.[1];
+    if (!kept) return assert.equal(verdict, "pass"); // removed after all
+    t.after(() => execFileSync("rm", ["-rf", kept]));
+    const { mode } = statSync(kept);
+    chmodSync(kept, 0o700);
+    assert.equal(mode & 0o777, 0);
+    assert.match(stdout, /locked/);
+  });
+
 test("escape sequences of the session do not reach the terminal or the results", (t) => {
   const { stdout, rows } = runCase(t, {
     prompt: "true",
@@ -285,7 +336,10 @@ test("broken checks are an error of the tool, not a verdict", (t) => {
     checks: "export default [",
   });
   assert.equal(status, 2);
-  assert.match(stderr, /checks of contract\/one crashed \(run kept in \S+, untrusted\)/);
+  assert.match(
+    stderr,
+    /contract\/one: checks crashed: .*; kept \S+ \(written by the session/,
+  );
   assert.equal(rows.length, 0);
 });
 

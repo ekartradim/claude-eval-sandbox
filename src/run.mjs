@@ -92,24 +92,61 @@ function skillRevision(skillDir, suite, resultsFile) {
 
 // A kept run is there to be looked at, and git in a repo the session wrote runs what its config
 // names, already on `git status`. Without a HEAD and a .git no folder is a repo.
+//
+// The session chose every name and permission in here to its liking: paths are bytes, because a name
+// need not be UTF-8, and one bad entry must not save the rest. Returns the errors.
 function disarmRepos(dir) {
-  chmodSync(dir, 0o700);
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) disarmRepos(path);
-    if (entry.name === ".git" || entry.name === "HEAD")
-      renameSync(path, join(dir, `untrusted-${entry.name}-${randomUUID()}`));
+  const errors = [];
+  const attempt = (action) => {
+    try {
+      return action();
+    } catch (error) {
+      errors.push(error);
+      return undefined;
+    }
+  };
+  const pathOf = (name) => Buffer.concat([dir, Buffer.from("/"), name]);
+  attempt(() => chmodSync(dir, 0o700));
+  const entries =
+    attempt(() =>
+      readdirSync(dir, { withFileTypes: true, encoding: "buffer" }),
+    ) ?? [];
+  for (const entry of entries) {
+    const path = pathOf(entry.name);
+    if (entry.isDirectory()) errors.push(...disarmRepos(path));
+    const name = entry.name.toString("latin1");
+    if (name === ".git" || name === "HEAD")
+      attempt(() =>
+        renameSync(
+          path,
+          pathOf(Buffer.from(`untrusted-${name}-${randomUUID()}`)),
+        ),
+      );
   }
+  return errors;
 }
 
-async function runOnce(suite, caseName, { plugin, skills, model, access }) {
-  const caseDir = join(suite, "cases", caseName);
-  const settingsFile = join(caseDir, "case.json");
-  const settings = existsSync(settingsFile)
-    ? JSON.parse(readFileSync(settingsFile, "utf8"))
-    : {};
-  const prompt = readFileSync(join(caseDir, "prompt.md"), "utf8").trim();
+// Ends the life of a run's folder: removed, or kept with nothing in it that git would run. If that
+// cannot be made sure, nobody gets in. Returns a line about what was kept, or undefined.
+function putAway(out, mounts, { keep }) {
+  const errors = mounts
+    .filter((mount) => mount.write)
+    .flatMap((mount) => disarmRepos(Buffer.from(mount.from)));
+  if (!keep) {
+    try {
+      rmSync(out, { recursive: true, force: true });
+      return undefined;
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  const kept = `kept ${out} (written by the session: do not run anything in it)`;
+  if (errors.length === 0) return kept;
+  chmodSync(out, 0);
+  return `${kept}, locked because ${errors.length} entries could not be disarmed or removed, the first: ${errors[0].code ?? "unknown error"}`;
+}
 
+async function runOnce(suite, caseName, options) {
   const out = mkdtempSync(join(tmpdir(), "claude-eval-"));
   const dirs = Object.fromEntries(
     ["workspace", "seed", "log", "run", "proxy"].map((name) => [
@@ -118,6 +155,38 @@ async function runOnce(suite, caseName, { plugin, skills, model, access }) {
     ]),
   );
   for (const dir of Object.values(dirs)) mkdirSync(dir);
+  const writableMounts = [
+    { from: dirs.workspace, to: WORKSPACE, write: true },
+    { from: dirs.log, to: "/eval/log", write: true },
+  ];
+  try {
+    const run = await judgedSession(
+      suite,
+      caseName,
+      { out, dirs, writableMounts },
+      options,
+    );
+    const keep = run.verdict !== "pass";
+    return { ...run, kept: putAway(out, writableMounts, { keep }) };
+  } catch (error) {
+    const kept = putAway(out, writableMounts, { keep: true });
+    throw new Error(printable(`${caseName}: ${error.message}; ${kept}`));
+  }
+}
+
+async function judgedSession(
+  suite,
+  caseName,
+  { out, dirs, writableMounts },
+  { plugin, skills, model, access },
+) {
+  const caseDir = join(suite, "cases", caseName);
+  const settingsFile = join(caseDir, "case.json");
+  const settings = existsSync(settingsFile)
+    ? JSON.parse(readFileSync(settingsFile, "utf8"))
+    : {};
+  const prompt = readFileSync(join(caseDir, "prompt.md"), "utf8").trim();
+
   const fixture = join(caseDir, "workspace");
   if (existsSync(fixture))
     for (const dir of [dirs.workspace, dirs.seed])
@@ -133,27 +202,21 @@ async function runOnce(suite, caseName, { plugin, skills, model, access }) {
       stdoutFile,
       stderrFile,
     });
-    if (exitCode !== 0) {
-      disarmRepos(dirs.workspace);
+    if (exitCode !== 0)
       throw new Error(
-        `${purpose} of ${caseName} crashed (run kept in ${out}, untrusted): ${printable(readFileSync(stderrFile, "utf8")).trim()}`,
+        `${purpose} crashed: ${readFileSync(stderrFile, "utf8").trim()}`,
       );
-    }
     return readFileSync(stdoutFile, "utf8").trim();
   };
-  const workspaceMount = { from: dirs.workspace, to: WORKSPACE, write: true };
   // In the sandbox too, so the user's own git config (signing, hook templates) plays no part.
   const seedCommit = await runHelper(
     "seeding",
     ["bash", "-c", SEED_SCRIPT],
-    [workspaceMount],
+    writableMounts,
   );
 
   // The session gets the case's fakes and their data, never the checks it will be judged by.
-  const sessionMounts = [
-    workspaceMount,
-    { from: dirs.log, to: "/eval/log", write: true },
-  ];
+  const sessionMounts = [...writableMounts];
   const pathDirs = [];
   for (const [from, to] of [
     [join(caseDir, "bin"), "/eval/bin/case"],
@@ -170,10 +233,7 @@ async function runOnce(suite, caseName, { plugin, skills, model, access }) {
     sessionMounts.push({ from: skills, to: `${SANDBOX_HOME}/.claude/skills` });
 
   const transcriptFile = join(dirs.run, "transcript.jsonl");
-  const proxy = await startProxy(
-    proxySocketPath(dirs.proxy),
-    access,
-  );
+  const proxy = await startProxy(proxySocketPath(dirs.proxy), access);
   const started = Date.now();
   try {
     await runSandboxed(
@@ -216,7 +276,11 @@ async function runOnce(suite, caseName, { plugin, skills, model, access }) {
   const seconds = Math.round((Date.now() - started) / 1000);
   writeFileSync(
     join(dirs.run, "run.json"),
-    JSON.stringify({ seedCommit, refusedHosts: [...proxy.refusedHosts] }),
+    JSON.stringify({
+      seedCommit,
+      refusedHosts: [...proxy.refusedHosts],
+      refusedRequests: [...proxy.refusedRequests],
+    }),
   );
 
   const checked = await runHelper(
@@ -255,8 +319,6 @@ async function runOnce(suite, caseName, { plugin, skills, model, access }) {
   const cost = events.findLast(
     (event) => event.type === "result",
   )?.total_cost_usd;
-  if (verdict === "pass") rmSync(out, { recursive: true, force: true });
-  else disarmRepos(dirs.workspace);
   return {
     verdict,
     failedCheck,
@@ -264,7 +326,6 @@ async function runOnce(suite, caseName, { plugin, skills, model, access }) {
     seconds,
     usedModel,
     cost: typeof cost === "number" ? cost.toFixed(2) : "",
-    out,
   };
 }
 
@@ -307,15 +368,9 @@ export async function runSuite(
       console.log(
         `${run.verdict.toUpperCase()}  ${caseName}  ${run.seconds}s  ${cost}`,
       );
-      if (run.verdict !== "pass")
-        console.log(
-          [
-            ...run.lines,
-            `kept ${run.out} (written by the session: do not run anything in it)`,
-          ]
-            .map((line) => `    ${printable(line)}`)
-            .join("\n"),
-        );
+      const details = run.verdict === "pass" ? [] : run.lines;
+      for (const line of run.kept ? [...details, run.kept] : details)
+        console.log(`    ${printable(line)}`);
       everyRunPassed &&= run.verdict === "pass";
     }
     // After the rows of the finished repeats: their sessions were paid for.

@@ -61,7 +61,7 @@ test("through the bridge, only the model API is reached, with the credential of 
 
   const script = `
     call() { curl -s -w ' %{http_code}\\n' "$@"; }
-    call "$ANTHROPIC_BASE_URL/v1/messages?beta=true" -d ping -H 'x-api-key: own-key' -H 'authorization: Bearer own' -H 'anthropic-beta: b1'
+    call "$ANTHROPIC_BASE_URL/v1/messages?beta=true" -d '{"messages":[]}' -H 'x-api-key: own-key' -H 'authorization: Bearer own' -H 'anthropic-beta: effort-2025-11-24'
     for path in /v1/files /v1/messages/../files /v1/messages/batches; do
       call --path-as-is "$ANTHROPIC_BASE_URL$path" -d ping | tail -n 1
     done
@@ -80,7 +80,7 @@ test("through the bridge, only the model API is reached, with the credential of 
   const CONNECT_REFUSED = "connect 403";
   const NO_DNS = "curl 6";
   assert.deepEqual(readFileSync(stdoutFile, "utf8").trim().split("\n"), [
-    "ping 200",
+    '{"messages":[]} 200',
     ...Array(5).fill(" 403"),
     CONNECT_REFUSED,
     CONNECT_REFUSED,
@@ -95,7 +95,7 @@ test("through the bridge, only the model API is reached, with the credential of 
   assert.equal(url, "/gateway/v1/messages?beta=true");
   assert.equal(headers["x-api-key"], "real-key");
   assert.equal(headers.authorization, undefined);
-  assert.equal(headers["anthropic-beta"], "b1");
+  assert.equal(headers["anthropic-beta"], "effort-2025-11-24");
   assert.equal(headers["x-team"], "evals");
 });
 
