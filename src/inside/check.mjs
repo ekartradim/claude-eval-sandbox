@@ -75,9 +75,8 @@ function trustedRepo() {
 }
 
 function readEvidence() {
-  const { seedCommit, refusedHosts, refusedRequests } = JSON.parse(
-    readFileSync(join(RUN_DIR, "run.json"), "utf8"),
-  );
+  const { seedCommit, refusedHosts, refusedRequests, droppedRecords } =
+    JSON.parse(readFileSync(join(RUN_DIR, "run.json"), "utf8"));
   const transcript = readFileSync(join(RUN_DIR, "transcript.jsonl"), "utf8");
   const events = jsonLines(transcript);
   const result = events.findLast((event) => event.type === "result");
@@ -96,6 +95,7 @@ function readEvidence() {
     transcript,
     refusedHosts,
     refusedRequests,
+    droppedRecords,
     toolCalls: (name) =>
       toolUses.filter((use) => use.name === name).map((use) => use.input),
     // What the case's fake CLIs wrote to $EVAL_LOG.
@@ -132,11 +132,14 @@ function readEvidence() {
   };
 }
 
-const evidence = readEvidence();
+const { droppedRecords, ...evidence } = readEvidence();
 const checks = (await import(pathToFileURL(process.argv[2]))).default;
 const lines = [];
-let verdict = evidence.finished ? "pass" : "inconclusive";
-let failedCheck = evidence.finished ? "" : "the session ended by itself";
+// What the session did is known only if it finished and did not flood the records.
+let failedCheck = "";
+if (!evidence.finished) failedCheck = "the session ended by itself";
+else if (droppedRecords > 0) failedCheck = "every refused attempt was recorded";
+let verdict = failedCheck ? "inconclusive" : "pass";
 for (const [index, [name, assertion]] of checks.entries()) {
   try {
     lines.push(`PASS  ${name}  (${(await assertion(evidence)) ?? "ok"})`);

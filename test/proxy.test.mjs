@@ -197,6 +197,46 @@ test("only known headers and beta values are forwarded", async (t) => {
   });
 });
 
+test("a refusal keeps and returns only the start of what was sent", async (t) => {
+  const { post, proxy } = await start(t);
+  const { text } = await post({ ...MESSAGE, ["f".repeat(1_000_000)]: 1 });
+  assert.ok(text.length < 400);
+  assert.ok([...proxy.refusedRequests][0].length <= 200);
+});
+
+test("requests that wait for the API count towards the memory limit", async (t) => {
+  const silentApi = createServer((request) => request.resume());
+  await new Promise((resolve) => silentApi.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    silentApi.close();
+    silentApi.closeAllConnections();
+  });
+  const socketPath = join(tempDir(t), "s");
+  const proxy = await startProxy(socketPath, {
+    api: new URL(`http://127.0.0.1:${silentApi.address().port}`),
+    headers: {},
+  });
+  t.after(() => proxy.close());
+  const body = JSON.stringify({
+    ...MESSAGE,
+    system: "x".repeat(30 * 1024 * 1024),
+  });
+  for (let sent = 0; sent < 6 && proxy.refusedRequests.size === 0; sent += 1) {
+    const reachedApi = new Promise((resolve) =>
+      silentApi.once("request", resolve),
+    );
+    const client = httpRequest({
+      socketPath,
+      path: "/v1/messages",
+      method: "POST",
+    });
+    const ended = new Promise((resolve) => client.on("error", resolve));
+    client.end(body);
+    await Promise.race([reachedApi, ended]);
+  }
+  assert.deepEqual([...proxy.refusedRequests], ["too much at once"]);
+});
+
 test("one bad request gets an answer and does not end the proxy", async (t) => {
   const { post, received, socketPath } = await start(t);
   const DEEP = 200_000;

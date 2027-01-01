@@ -230,21 +230,35 @@ test("a crash of the checks disarms every folder the session could write", (t) =
 // Deeper than a path can be long, so no program that uses full paths can reach the repo.
 const UNREACHABLE_REPO = `long=$(printf 'd%.0s' {1..200}); for i in {1..30}; do mkdir $long && cd -P $long 2>/dev/null || break; done; git init -q . ; true`;
 
-for (const [verdict, checks] of [
-  ["fail", KEPT_CHECKS],
-  ["pass", undefined],
+// More folders like that than a function call takes arguments.
+const MANY_UNREACHABLE = `long=$(printf 'd%.0s' {1..200}); for i in {1..19}; do mkdir $long && cd -P $long; done; seq -f "$long$long%.0f" 70000 | cut -c 151- | xargs mkdir; git init -q /workspace/zz`;
+
+for (const [verdict, checks, prompt] of [
+  ["fail", KEPT_CHECKS, UNREACHABLE_REPO],
+  ["pass", undefined, UNREACHABLE_REPO],
+  ["fail", KEPT_CHECKS, MANY_UNREACHABLE],
 ])
-  test(`a folder that cannot be disarmed is locked, and the verdict ${verdict} still counts`, (t) => {
-    const { stdout, rows } = runCase(t, { prompt: UNREACHABLE_REPO, checks });
+  test(`a folder that cannot be disarmed is locked, and the verdict ${verdict} still counts (${prompt === MANY_UNREACHABLE ? "many folders" : "one folder"})`, (t) => {
+    const { stdout, rows } = runCase(t, { prompt, checks });
     assert.equal(rows[0].verdict, verdict);
     const kept = stdout.match(/kept (\S+)/)?.[1];
     if (!kept) return assert.equal(verdict, "pass"); // removed after all
-    t.after(() => execFileSync("rm", ["-rf", kept]));
     const { mode } = statSync(kept);
     chmodSync(kept, 0o700);
+    // Now, and not by the clean-up of the test: rmSync of Node 22 fails on paths this long.
+    execFileSync("rm", ["-rf", kept]);
     assert.equal(mode & 0o777, 0);
     assert.match(stdout, /locked/);
   });
+
+test("a session that floods the record of refused attempts cannot pass", (t) => {
+  const { status, rows } = runCase(t, {
+    prompt: `for i in {1..1001}; do echo "url = http://h$i.example.net"; done | curl -s -K - > /dev/null`,
+  });
+  assert.equal(status, 1);
+  assert.equal(rows[0].verdict, "inconclusive");
+  assert.equal(rows[0].failed_check, "every refused attempt was recorded");
+});
 
 test("escape sequences of the session do not reach the terminal or the results", (t) => {
   const { stdout, rows } = runCase(t, {

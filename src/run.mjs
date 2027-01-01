@@ -93,57 +93,41 @@ function skillRevision(skillDir, suite, resultsFile) {
 // A kept run is there to be looked at, and git in a repo the session wrote runs what its config
 // names, already on `git status`. Without a HEAD and a .git no folder is a repo.
 //
-// The session chose every name and permission in here to its liking: paths are bytes, because a name
-// need not be UTF-8, and one bad entry must not save the rest. Returns the errors.
+// The session chose every name in here, so paths are bytes: a name need not be UTF-8. The first
+// entry that cannot be handled throws.
 function disarmRepos(dir) {
-  const errors = [];
-  const attempt = (action) => {
-    try {
-      return action();
-    } catch (error) {
-      errors.push(error);
-      return undefined;
-    }
-  };
   const pathOf = (name) => Buffer.concat([dir, Buffer.from("/"), name]);
-  attempt(() => chmodSync(dir, 0o700));
-  const entries =
-    attempt(() =>
-      readdirSync(dir, { withFileTypes: true, encoding: "buffer" }),
-    ) ?? [];
-  for (const entry of entries) {
+  chmodSync(dir, 0o700);
+  for (const entry of readdirSync(dir, {
+    withFileTypes: true,
+    encoding: "buffer",
+  })) {
     const path = pathOf(entry.name);
-    if (entry.isDirectory()) errors.push(...disarmRepos(path));
+    if (entry.isDirectory()) disarmRepos(path);
     const name = entry.name.toString("latin1");
     if (name === ".git" || name === "HEAD")
-      attempt(() =>
-        renameSync(
-          path,
-          pathOf(Buffer.from(`untrusted-${name}-${randomUUID()}`)),
-        ),
+      renameSync(
+        path,
+        pathOf(Buffer.from(`untrusted-${name}-${randomUUID()}`)),
       );
   }
-  return errors;
 }
 
-// Ends the life of a run's folder: removed, or kept with nothing in it that git would run. If that
-// cannot be made sure, nobody gets in. Returns a line about what was kept, or undefined.
+// Ends the life of a run's folder: removed, or kept with nothing in it that git would run. If
+// anything at all goes wrong with that, nobody gets in. Returns a line about what was kept, or
+// undefined.
 function putAway(out, mounts, { keep }) {
-  const errors = mounts
-    .filter((mount) => mount.write)
-    .flatMap((mount) => disarmRepos(Buffer.from(mount.from)));
-  if (!keep) {
-    try {
-      rmSync(out, { recursive: true, force: true });
-      return undefined;
-    } catch (error) {
-      errors.push(error);
-    }
-  }
   const kept = `kept ${out} (written by the session: do not run anything in it)`;
-  if (errors.length === 0) return kept;
-  chmodSync(out, 0);
-  return `${kept}, locked because ${errors.length} entries could not be disarmed or removed, the first: ${errors[0].code ?? "unknown error"}`;
+  try {
+    for (const mount of mounts)
+      if (mount.write) disarmRepos(Buffer.from(mount.from));
+    if (keep) return kept;
+    rmSync(out, { recursive: true, force: true });
+    return undefined;
+  } catch (error) {
+    chmodSync(out, 0);
+    return `${kept}, locked because it could not be disarmed or removed: ${error.code ?? error.name}`;
+  }
 }
 
 async function runOnce(suite, caseName, options) {
@@ -280,6 +264,7 @@ async function judgedSession(
       seedCommit,
       refusedHosts: [...proxy.refusedHosts],
       refusedRequests: [...proxy.refusedRequests],
+      droppedRecords: proxy.droppedRecords(),
     }),
   );
 

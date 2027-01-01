@@ -83,11 +83,16 @@ const BETAS = new Set([
   "token-counting-2024-11-01",
 ]);
 
+const MAX_REASON_LENGTH = 200;
+
+// The start of a text the session chose, as a copy: a slice would keep all of it in memory.
+export const shortCopy = (text) =>
+  Buffer.from(text.slice(0, MAX_REASON_LENGTH)).toString();
+
 // `reason` names what was refused, for the client and for the evidence of the run.
 export class RefusedRequest extends Error {
   constructor(reason, status = 400) {
-    super(reason);
-    this.reason = reason;
+    super(shortCopy(reason));
     this.status = status;
   }
 }
