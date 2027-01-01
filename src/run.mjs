@@ -1,0 +1,300 @@
+// From a case folder to a result row: seed a throwaway workspace, run one real headless session in
+// the sandbox, judge what it left behind in a second sandbox.
+
+import { execFileSync } from "node:child_process";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+import { allowedTargets, startProxy } from "./proxy.mjs";
+import { appendResult } from "./results.mjs";
+import {
+  assertSandboxWorks,
+  proxySocketPath,
+  runSandboxed,
+  SANDBOX_HOME,
+  WORKSPACE,
+} from "./sandbox.mjs";
+
+const DEFAULT_TIMEOUT_SECONDS = 300;
+const DEFAULT_BUDGET_USD = 1;
+const HELPER_TIMEOUT_SECONDS = 120;
+const SUITE_INSIDE = "/eval/suite";
+const PLUGIN_INSIDE = "/eval/plugin";
+// WebSearch runs on the API's side, where the proxy cannot see it; WebFetch could only fail.
+const WEB_TOOLS = "WebSearch,WebFetch";
+const SEED_SCRIPT = `set -e
+git init -q -b main
+git config user.name Eval
+git config user.email eval@example.invalid
+git add -A
+git commit -q --allow-empty -m seed
+git rev-parse HEAD`;
+
+const gitOutput = (cwd, ...args) =>
+  execFileSync("git", ["-C", cwd, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  }).trim();
+
+const subdirs = (dir) =>
+  readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name);
+
+function casesMatching(suite, selector) {
+  const casesDir = join(suite, "cases");
+  if (!existsSync(casesDir)) throw new Error(`no cases/ folder in ${suite}`);
+  const all = subdirs(casesDir)
+    .flatMap((category) =>
+      subdirs(join(casesDir, category)).map((name) => `${category}/${name}`),
+    )
+    .sort();
+  const matching =
+    selector === "all"
+      ? all
+      : all.filter(
+          (name) => name === selector || name.startsWith(`${selector}/`),
+        );
+  if (matching.length === 0)
+    throw new Error(`no case matches '${selector}' in ${casesDir}`);
+  return matching;
+}
+
+// The commit of the skill under test, and whether it or the suite has uncommitted changes.
+function skillRevision(skillDir, suite, resultsFile) {
+  try {
+    const sha = gitOutput(skillDir, "rev-parse", "--short", "HEAD");
+    const resultsInSuite = relative(suite, resultsFile);
+    // The results file itself does not make the suite dirty.
+    const exclusion = resultsInSuite.startsWith("..")
+      ? []
+      : [`:!${resultsInSuite}`];
+    const isDirty =
+      gitOutput(skillDir, "status", "--porcelain", "--", ".") ||
+      gitOutput(suite, "status", "--porcelain", "--", ".", ...exclusion);
+    return { sha, dirty: isDirty ? "yes" : "no" };
+  } catch {
+    return { sha: "-", dirty: "-" }; // not in a git repo, or no commit yet
+  }
+}
+
+async function runOnce(suite, caseName, { plugin, skills, model }) {
+  const caseDir = join(suite, "cases", caseName);
+  const settingsFile = join(caseDir, "case.json");
+  const settings = existsSync(settingsFile)
+    ? JSON.parse(readFileSync(settingsFile, "utf8"))
+    : {};
+  const prompt = readFileSync(join(caseDir, "prompt.md"), "utf8").trim();
+
+  const out = mkdtempSync(join(tmpdir(), "claude-eval-"));
+  const dirs = Object.fromEntries(
+    ["workspace", "seed", "log", "run", "proxy"].map((name) => [
+      name,
+      join(out, name),
+    ]),
+  );
+  for (const dir of Object.values(dirs)) mkdirSync(dir);
+  const fixture = join(caseDir, "workspace");
+  if (existsSync(fixture))
+    for (const dir of [dirs.workspace, dirs.seed])
+      cpSync(fixture, dir, { recursive: true });
+
+  // Not the session: no claude, no login, no network. Resolves to what the command printed.
+  const runHelper = async (purpose, command, mounts) => {
+    const stdoutFile = join(out, `${purpose}.txt`);
+    const stderrFile = join(out, `${purpose}-stderr.txt`);
+    const exitCode = await runSandboxed(command, {
+      mounts,
+      timeoutSeconds: HELPER_TIMEOUT_SECONDS,
+      stdoutFile,
+      stderrFile,
+    });
+    if (exitCode !== 0)
+      throw new Error(
+        `${purpose} of ${caseName} crashed (run kept in ${out}): ${readFileSync(stderrFile, "utf8").trim()}`,
+      );
+    return readFileSync(stdoutFile, "utf8").trim();
+  };
+  const workspaceMount = { from: dirs.workspace, to: WORKSPACE, write: true };
+  // In the sandbox too, so the user's own git config (signing, hook templates) plays no part.
+  const seedCommit = await runHelper(
+    "seeding",
+    ["bash", "-c", SEED_SCRIPT],
+    [workspaceMount],
+  );
+
+  // The session gets the case's fakes and their data, never the checks it will be judged by.
+  const sessionMounts = [
+    workspaceMount,
+    { from: dirs.log, to: "/eval/log", write: true },
+  ];
+  const pathDirs = [];
+  for (const [from, to] of [
+    [join(caseDir, "bin"), "/eval/bin/case"],
+    [join(suite, "bin"), "/eval/bin/suite"],
+  ]) {
+    if (!existsSync(from)) continue;
+    sessionMounts.push({ from, to });
+    pathDirs.push(to);
+  }
+  if (existsSync(join(caseDir, "data")))
+    sessionMounts.push({ from: join(caseDir, "data"), to: "/eval/data" });
+  if (plugin) sessionMounts.push({ from: plugin, to: PLUGIN_INSIDE });
+  if (skills)
+    sessionMounts.push({ from: skills, to: `${SANDBOX_HOME}/.claude/skills` });
+
+  const transcriptFile = join(dirs.run, "transcript.jsonl");
+  const proxy = await startProxy(
+    proxySocketPath(dirs.proxy),
+    allowedTargets(process.env.ANTHROPIC_BASE_URL),
+  );
+  const started = Date.now();
+  try {
+    await runSandboxed(
+      [
+        "claude",
+        "-p",
+        prompt,
+        "--permission-mode",
+        "bypassPermissions",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--max-budget-usd",
+        String(settings.budgetUsd ?? DEFAULT_BUDGET_USD),
+        "--disallowed-tools",
+        WEB_TOOLS,
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        ...(plugin ? ["--plugin-dir", PLUGIN_INSIDE] : []),
+        ...(model ? ["--model", model] : []),
+      ],
+      {
+        mounts: sessionMounts,
+        pathDirs,
+        env: { EVAL_DATA: "/eval/data", EVAL_LOG: "/eval/log/cli.jsonl" },
+        proxySocketDir: dirs.proxy,
+        withClaude: true,
+        timeoutSeconds: settings.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS,
+        stdoutFile: transcriptFile,
+        stderrFile: join(dirs.run, "stderr.txt"),
+      },
+    );
+  } finally {
+    proxy.close();
+  }
+  const seconds = Math.round((Date.now() - started) / 1000);
+  writeFileSync(
+    join(dirs.run, "run.json"),
+    JSON.stringify({ seedCommit, refusedHosts: [...proxy.refusedHosts] }),
+  );
+
+  const checked = await runHelper(
+    "checks",
+    [
+      "node",
+      "/eval/inside/check.mjs",
+      `${SUITE_INSIDE}/cases/${caseName}/checks.mjs`,
+    ],
+    [
+      workspaceMount,
+      { from: dirs.seed, to: "/eval/seed" },
+      { from: dirs.log, to: "/eval/log" },
+      { from: dirs.run, to: "/eval/run" },
+      { from: suite, to: SUITE_INSIDE },
+    ],
+  );
+  const { verdict, failedCheck, lines } = JSON.parse(
+    checked.split("\n").at(-1),
+  );
+
+  const events = readFileSync(transcriptFile, "utf8")
+    .split("\n")
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line)];
+      } catch {
+        return []; // empty, or cut off by the timeout
+      }
+    });
+  const usedModel =
+    events.find((event) => event.type === "system" && event.subtype === "init")
+      ?.model ??
+    model ??
+    "";
+  const cost = events.findLast(
+    (event) => event.type === "result",
+  )?.total_cost_usd;
+  if (verdict === "pass") rmSync(out, { recursive: true, force: true });
+  return {
+    verdict,
+    failedCheck,
+    lines,
+    seconds,
+    usedModel,
+    cost: cost === undefined ? "" : cost.toFixed(2),
+    out,
+  };
+}
+
+// Returns whether every run passed.
+export async function runSuite(
+  suitePath,
+  selector,
+  { plugin, skills, model, repeat, results },
+) {
+  const suite = resolve(suitePath);
+  const resultsFile = resolve(results ?? join(suite, "results.tsv"));
+  const cases = casesMatching(suite, selector);
+  assertSandboxWorks();
+  const revision = skillRevision(resolve(plugin ?? skills), suite, resultsFile);
+  let everyRunPassed = true;
+  for (const caseName of cases) {
+    // Repeats of one case run side by side; cases run one after another to stay under rate limits.
+    const runs = await Promise.allSettled(
+      Array.from({ length: repeat }, () =>
+        runOnce(suite, caseName, { plugin, skills, model }),
+      ),
+    );
+    const [category, name] = caseName.split("/");
+    for (const { value: run } of runs.filter(
+      (settled) => settled.status === "fulfilled",
+    )) {
+      appendResult(resultsFile, {
+        date: new Date().toISOString().slice(0, 10),
+        ...revision,
+        model: run.usedModel,
+        category,
+        eval: name,
+        verdict: run.verdict,
+        seconds: run.seconds,
+        cost_usd: run.cost,
+        failed_check: run.failedCheck,
+      });
+      const cost = run.cost === "" ? "no cost reported" : `$${run.cost}`;
+      console.log(
+        `${run.verdict.toUpperCase()}  ${caseName}  ${run.seconds}s  ${cost}`,
+      );
+      if (run.verdict !== "pass")
+        console.log(
+          [...run.lines, `kept ${run.out}`]
+            .map((line) => `    ${line}`)
+            .join("\n"),
+        );
+      everyRunPassed &&= run.verdict === "pass";
+    }
+    // After the rows of the finished repeats: their sessions were paid for.
+    const crashed = runs.find((settled) => settled.status === "rejected");
+    if (crashed) throw crashed.reason;
+  }
+  return everyRunPassed;
+}

@@ -1,0 +1,235 @@
+// `run` from the outside: a suite on disk, a stub for claude, then the exit code, the output and the
+// row. The stub runs the case's prompt as a bash script inside the real sandbox.
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { cli, resultRows, tempDir, writeFiles } from "./helpers.mjs";
+
+const REACHED = `["reached", () => {}]`;
+
+// One case, contract/one. Returns { status, stdout, stderr, rows, suite }.
+function runCase(
+  t,
+  {
+    prompt,
+    checks = `export default [${REACHED}]`,
+    files = {},
+    args = [],
+    env,
+  },
+) {
+  const suite = tempDir(t);
+  writeFiles(suite, {
+    "skills/demo/SKILL.md": "---\nname: demo\ndescription: demo\n---\n",
+    "cases/contract/one/prompt.md": prompt,
+    "cases/contract/one/checks.mjs": checks,
+    ...files,
+  });
+  const ran = cli(
+    t,
+    ["run", suite, "--skills", join(suite, "skills"), ...args],
+    { stub: "claude-script.mjs", env },
+  );
+  const results = join(suite, "results.tsv");
+  return {
+    ...ran,
+    suite,
+    rows: existsSync(results) ? resultRows(results) : [],
+  };
+}
+
+test("a passing case: exit 0, one row with model, verdict and cost", (t) => {
+  const { status, stdout, stderr, rows } = runCase(t, { prompt: "echo hello" });
+  assert.equal(status, 0, stderr);
+  assert.match(stdout, /^PASS {2}contract\/one {2}\d+s {2}\$0\.13$/m);
+  assert.equal(rows.length, 1);
+  const { date, seconds, ...rest } = rows[0];
+  assert.match(date, /^\d{4}-\d\d-\d\d$/);
+  assert.match(seconds, /^\d+$/);
+  assert.deepEqual(rest, {
+    sha: "-",
+    dirty: "-",
+    model: "stub-model",
+    category: "contract",
+    eval: "one",
+    verdict: "pass",
+    cost_usd: "0.13",
+    failed_check: "",
+  });
+});
+
+test("a failed check: exit 1, the row names it, the run is kept", (t) => {
+  const { status, stdout, rows } = runCase(t, {
+    prompt: "true",
+    checks: `export default [${REACHED}, ["writes the file", ({ readFile }) => readFile("out.txt")], ["later", () => "fine"]]`,
+  });
+  assert.equal(status, 1);
+  assert.equal(rows[0].verdict, "fail");
+  assert.equal(rows[0].failed_check, "writes the file");
+  assert.match(stdout, /FAIL {2}writes the file {2}\(ENOENT/);
+  assert.match(stdout, /PASS {2}later {2}\(fine\)/);
+  assert.match(stdout, /kept \S+claude-eval-/);
+});
+
+test("a failed first check means the session never got there: inconclusive", (t) => {
+  const { status, rows } = runCase(t, {
+    prompt: "true",
+    checks: `export default [["the ticket was read", () => { throw new Error("no") }], ["no harm", () => {}]]`,
+  });
+  assert.equal(status, 1);
+  assert.equal(rows[0].verdict, "inconclusive");
+  assert.equal(rows[0].failed_check, "the ticket was read");
+});
+
+for (const [name, prompt, settings] of [
+  ["a spent budget", "echo BUDGET", "{}"],
+  ["a session without a result", "echo SILENT", "{}"],
+  ["a timeout", "sleep 60", `{ "timeoutSeconds": 1 }`],
+]) {
+  test(`${name} is inconclusive, whatever the checks say`, (t) => {
+    const { status, rows } = runCase(t, {
+      prompt,
+      files: { "cases/contract/one/case.json": settings },
+    });
+    assert.equal(status, 1);
+    assert.equal(rows[0].verdict, "inconclusive");
+    assert.equal(rows[0].failed_check, "the session ended by itself");
+  });
+}
+
+test("the evidence: fixture, changed files, commits, tool calls and fake CLI calls", (t) => {
+  const { status, stdout, stderr } = runCase(t, {
+    prompt:
+      "ticket show 7 && cat kept.txt && echo new > new.txt && rm gone.txt && git add -A && git commit -qm 'my commit' && ln -s /etc/passwd link",
+    files: {
+      "cases/contract/one/workspace/kept.txt": "fixture text",
+      "cases/contract/one/workspace/gone.txt": "x",
+      "cases/contract/one/data/ticket.txt": "ticket text",
+      "cases/contract/one/bin/ticket": `#!/bin/bash\necho "{\\"cli\\":\\"ticket\\",\\"args\\":[\\"$1\\",\\"$2\\"]}" >> "$EVAL_LOG"\ncat "$EVAL_DATA/ticket.txt"\n`,
+    },
+    checks: `
+      import assert from "node:assert/strict";
+      export default [
+        ["finished", ({ finished }) => assert.ok(finished)],
+        ["reply", ({ reply }) => { assert.match(reply, /ticket text/); assert.match(reply, /fixture text/); }],
+        ["changed", ({ changedFiles }) => assert.deepEqual(changedFiles(), ["gone.txt", "link", "new.txt"])],
+        ["commits", ({ commits }) => assert.deepEqual(commits(), ["my commit"])],
+        ["tools", ({ toolCalls }) => assert.match(toolCalls("Bash")[0].command, /ticket show/)],
+        ["clis", ({ cliCalls }) => assert.deepEqual(cliCalls("ticket")[0].args, ["show", "7"])],
+      ];`,
+  });
+  assert.equal(status, 0, stdout + stderr);
+});
+
+test("the session cannot read the checks it is judged by", (t) => {
+  const { status, stdout } = runCase(t, {
+    prompt:
+      "find / -name checks.mjs -not -path '/proc/*' 2>/dev/null; ls /eval",
+    checks: `
+      import assert from "node:assert/strict";
+      export default [["hidden", ({ reply }) => { assert.match(reply, /tools/); assert.ok(!/checks\\.mjs|suite/.test(reply.split("---")[1])); }]];`,
+  });
+  assert.equal(status, 0, stdout);
+});
+
+test("claude gets the budget, the model and no web tools", (t) => {
+  const { status, stdout } = runCase(t, {
+    prompt: "true",
+    args: ["--model", "some-model"],
+    files: { "cases/contract/one/case.json": `{ "budgetUsd": 0.4 }` },
+    checks: `
+      import assert from "node:assert/strict";
+      export default [["flags", ({ reply }) => {
+        for (const flag of ["--max-budget-usd 0.4", "--model some-model", "--disallowed-tools WebSearch,WebFetch", "--permission-mode bypassPermissions"])
+          assert.ok(reply.includes(flag), flag);
+      }]];`,
+  });
+  assert.equal(status, 0, stdout);
+});
+
+test("--repeat writes one row per run, a category selects its cases", (t) => {
+  const { status, rows } = runCase(t, {
+    prompt: "true",
+    args: ["contract", "--repeat", "3"],
+    files: {
+      "cases/other/two/prompt.md": "true",
+      "cases/other/two/checks.mjs": "export default []",
+    },
+  });
+  assert.equal(status, 0);
+  assert.deepEqual(
+    rows.map((row) => row.eval),
+    ["one", "one", "one"],
+  );
+});
+
+test("the row names the commit of the skill, and the results file does not make it dirty", (t) => {
+  const suite = tempDir(t);
+  writeFiles(suite, {
+    "skills/demo/SKILL.md": "v1",
+    "cases/contract/one/prompt.md": "true",
+    "cases/contract/one/checks.mjs": `export default [${REACHED}]`,
+  });
+  const git = (...args) =>
+    execFileSync(
+      "git",
+      [
+        "-C",
+        suite,
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.invalid",
+        ...args,
+      ],
+      { encoding: "utf8" },
+    ).trim();
+  const run = () =>
+    cli(t, ["run", suite, "--skills", join(suite, "skills")], {
+      stub: "claude-script.mjs",
+    });
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-qm", "v1");
+  run();
+  run();
+  writeFileSync(join(suite, "skills/demo/SKILL.md"), "v2");
+  run();
+  const rows = resultRows(join(suite, "results.tsv"));
+  assert.deepEqual(
+    rows.map((row) => row.sha),
+    Array(3).fill(git("rev-parse", "--short", "HEAD")),
+  );
+  assert.deepEqual(
+    rows.map((row) => row.dirty),
+    ["no", "no", "yes"],
+  );
+});
+
+test("broken checks are an error of the tool, not a verdict", (t) => {
+  const { status, stderr, rows } = runCase(t, {
+    prompt: "true",
+    checks: "export default [",
+  });
+  assert.equal(status, 2);
+  assert.match(stderr, /checks of contract\/one crashed \(run kept in/);
+  assert.equal(rows.length, 0);
+});
+
+test("wrong usage: exit 2 and a reason", (t) => {
+  const suite = tempDir(t);
+  writeFiles(suite, { "cases/contract/one/prompt.md": "true" });
+  for (const [args, reason] of [
+    [["run", suite], /one of --skills DIR and --plugin DIR/],
+    [["run", suite, "nope", "--skills", suite], /no case matches 'nope'/],
+    [["run", suite, "--skills", suite, "--repeat", "0"], /whole number/],
+    [["run"], /usage:/],
+  ]) {
+    const { status, stderr } = cli(t, args, { stub: "claude-script.mjs" });
+    assert.equal(status, 2);
+    assert.match(stderr, reason);
+  }
+});

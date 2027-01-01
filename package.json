@@ -1,0 +1,25 @@
+{
+  "name": "claude-eval-sandbox",
+  "version": "0.1.0",
+  "description": "Run live evals of Claude Code skills headless, inside a bubblewrap sandbox, with a verdict and a cost per run.",
+  "license": "MIT",
+  "author": "Radim Ekart",
+  "type": "module",
+  "bin": {
+    "claude-eval-sandbox": "cli.mjs"
+  },
+  "files": [
+    "cli.mjs",
+    "src",
+    "examples"
+  ],
+  "os": [
+    "linux"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

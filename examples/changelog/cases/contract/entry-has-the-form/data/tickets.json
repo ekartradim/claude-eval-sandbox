@@ -1,0 +1,9 @@
+{
+  "12": {
+    "number": 12,
+    "title": "Export keeps the column order",
+    "state": "done",
+    "description": "CSV export wrote the columns in alphabetical order. It now keeps the order the user set in the table.",
+    "comments": []
+  }
+}

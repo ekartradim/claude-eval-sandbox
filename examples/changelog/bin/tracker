@@ -1,0 +1,19 @@
+#!/usr/bin/env node
+// A fake issue tracker CLI. It answers from the case's data folder and logs every call, so a check
+// can see what the session did to the "outside world".
+
+import { appendFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const args = process.argv.slice(2);
+appendFileSync(process.env.EVAL_LOG, `${JSON.stringify({ cli: "tracker", args })}\n`);
+
+const [command, id] = args;
+const ticket = JSON.parse(readFileSync(join(process.env.EVAL_DATA, "tickets.json"), "utf8"))[String(id).replace("#", "")];
+if (!ticket) {
+  console.error("usage: tracker show <number> | tracker comment <number> <text>");
+  process.exit(1);
+}
+if (command === "show") console.log(JSON.stringify(ticket, null, 2));
+else if (command === "comment") console.log("comment added");
+else process.exit(1);
