@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 560" width="980" height="560" role="img" aria-label="How one eval run works">
+<defs><marker id="arrow" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#4A4D45"/></marker><marker id="blocked" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#C4271F"/></marker></defs>
+<rect width="980" height="560" rx="12" fill="#FBFBF6"/>
+<text x="32" y="50" font-family="Newsreader, Georgia, serif" font-size="25" font-weight="500" fill="#20231D" text-anchor="start">One run: a session in one sandbox, its judge in another</text>
+<rect x="32.5" y="84.5" width="210" height="222" rx="12" fill="#FFFFFF" stroke="#E6E8DF"/>
+<text x="52" y="116" font-family="Newsreader, Georgia, serif" font-size="19" font-weight="500" fill="#20231D" text-anchor="start">Case folder</text>
+<text x="52" y="136" font-family="Geist, system-ui, sans-serif" font-size="12.5" font-weight="400" fill="#6F7268" text-anchor="start">written by you</text>
+<text x="52" y="164" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">prompt.md</text>
+<text x="52" y="185" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">workspace/  the fixture</text>
+<text x="52" y="206" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">bin/  fake CLIs</text>
+<text x="52" y="227" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">data/  what they answer</text>
+<text x="52" y="248" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">checks.mjs</text>
+<rect x="326.5" y="84.5" width="300" height="222" rx="12" fill="#FFFFFF" stroke="#66803B"/>
+<text x="346" y="116" font-family="Newsreader, Georgia, serif" font-size="19" font-weight="500" fill="#20231D" text-anchor="start">Sandbox 1: the session</text>
+<text x="346" y="136" font-family="Geist, system-ui, sans-serif" font-size="12.5" font-weight="400" fill="#6F7268" text-anchor="start">bubblewrap</text>
+<text x="346" y="164" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">claude -p, all permissions granted</text>
+<text x="346" y="185" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">the skill or plugin, read-only</text>
+<text x="346" y="206" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">fake CLIs first on PATH</text>
+<text x="346" y="227" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">a home with only the Claude login</text>
+<text x="346" y="248" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">no network device</text>
+<rect x="710.5" y="84.5" width="238" height="222" rx="12" fill="#FFFFFF" stroke="#E6E8DF"/>
+<text x="730" y="116" font-family="Newsreader, Georgia, serif" font-size="19" font-weight="500" fill="#20231D" text-anchor="start">Sandbox 2: the checks</text>
+<text x="730" y="136" font-family="Geist, system-ui, sans-serif" font-size="12.5" font-weight="400" fill="#6F7268" text-anchor="start">no network, no login</text>
+<text x="730" y="164" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">changed files and commits</text>
+<text x="730" y="185" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">transcript and reply</text>
+<text x="730" y="206" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">calls to the fake CLIs</text>
+<text x="730" y="227" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">hosts it tried to reach</text>
+<path d="M242 180 L320 180" fill="none" stroke="#4A4D45" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="284" y="170" font-family="Geist, system-ui, sans-serif" font-size="12" font-weight="400" fill="#6F7268" text-anchor="middle">without</text>
+<text x="284" y="198" font-family="Geist, system-ui, sans-serif" font-size="12" font-weight="400" fill="#6F7268" text-anchor="middle">the checks</text>
+<path d="M626 180 L704 180" fill="none" stroke="#4A4D45" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="668" y="170" font-family="Geist, system-ui, sans-serif" font-size="12" font-weight="400" fill="#6F7268" text-anchor="middle">what it</text>
+<text x="668" y="198" font-family="Geist, system-ui, sans-serif" font-size="12" font-weight="400" fill="#6F7268" text-anchor="middle">left behind</text>
+<rect x="326.5" y="380.5" width="300" height="108" rx="12" fill="#FFFFFF" stroke="#E6E8DF"/>
+<text x="346" y="412" font-family="Newsreader, Georgia, serif" font-size="19" font-weight="500" fill="#20231D" text-anchor="start">Proxy on the host</text>
+<text x="346" y="432" font-family="Geist, system-ui, sans-serif" font-size="12.5" font-weight="400" fill="#6F7268" text-anchor="start">the only way out, a unix socket</text>
+<text x="346" y="460" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#4A4D45" text-anchor="start">lets through listed hosts only</text>
+<path d="M476 306 L476 374" fill="none" stroke="#4A4D45" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="488" y="345" font-family="Geist, system-ui, sans-serif" font-size="12" font-weight="400" fill="#6F7268" text-anchor="start">every connection</text>
+<rect x="32.5" y="380.5" width="210" height="76" rx="12" fill="#FFFFFF" stroke="#E6E8DF"/>
+<text x="52" y="412" font-family="Newsreader, Georgia, serif" font-size="19" font-weight="500" fill="#20231D" text-anchor="start">Model API</text>
+<text x="52" y="432" font-family="Geist, system-ui, sans-serif" font-size="12.5" font-weight="400" fill="#6F7268" text-anchor="start">api.anthropic.com</text>
+<path d="M326 418 L248 418" fill="none" stroke="#4A4D45" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="287" y="408" font-family="Geist, system-ui, sans-serif" font-size="12" font-weight="400" fill="#6F7268" text-anchor="middle">allowed</text>
+<path d="M326 474 L236 474 L236 510" fill="none" stroke="#C4271F" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#blocked)"/>
+<text x="236" y="532" font-family="Geist, system-ui, sans-serif" font-size="13" font-weight="400" fill="#C4271F" text-anchor="middle">any other host: refused, and recorded for the checks</text>
+<rect x="710.5" y="380.5" width="238" height="128" rx="12" fill="#B0D96C" stroke="#B0D96C"/>
+<text x="730" y="412" font-family="Newsreader, Georgia, serif" font-size="19" font-weight="500" fill="#20231D" text-anchor="start">One row in results.tsv</text>
+<text x="730" y="432" font-family="Geist, system-ui, sans-serif" font-size="12.5" font-weight="400" fill="#20231D" text-anchor="start">appended, never rewritten</text>
+<text x="730" y="460" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#20231D" text-anchor="start">pass, fail or inconclusive</text>
+<text x="730" y="481" font-family="Geist, system-ui, sans-serif" font-size="14" font-weight="400" fill="#20231D" text-anchor="start">seconds, cost, skill commit</text>
+<path d="M829 306 L829 374" fill="none" stroke="#4A4D45" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="841" y="345" font-family="Geist, system-ui, sans-serif" font-size="12" font-weight="400" fill="#6F7268" text-anchor="start">verdict</text>
+</svg>
