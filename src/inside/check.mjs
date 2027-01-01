@@ -135,11 +135,8 @@ function readEvidence() {
 const { droppedRecords, ...evidence } = readEvidence();
 const checks = (await import(pathToFileURL(process.argv[2]))).default;
 const lines = [];
-// What the session did is known only if it finished and did not flood the records.
-let failedCheck = "";
-if (!evidence.finished) failedCheck = "the session ended by itself";
-else if (droppedRecords > 0) failedCheck = "every refused attempt was recorded";
-let verdict = failedCheck ? "inconclusive" : "pass";
+let verdict = evidence.finished ? "pass" : "inconclusive";
+let failedCheck = evidence.finished ? "" : "the session ended by itself";
 for (const [index, [name, assertion]] of checks.entries()) {
   try {
     lines.push(`PASS  ${name}  (${(await assertion(evidence)) ?? "ok"})`);
@@ -149,5 +146,10 @@ for (const [index, [name, assertion]] of checks.entries()) {
     verdict = index === 0 ? "inconclusive" : "fail";
     failedCheck = name;
   }
+}
+// Last, so that a session cannot hide a failed check behind a flood of refused attempts.
+if (verdict === "pass" && droppedRecords > 0) {
+  verdict = "inconclusive";
+  failedCheck = "every refused attempt was recorded";
 }
 process.stdout.write(`\n${JSON.stringify({ verdict, failedCheck, lines })}\n`);

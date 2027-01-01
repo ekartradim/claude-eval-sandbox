@@ -251,13 +251,22 @@ for (const [verdict, checks, prompt] of [
     assert.match(stdout, /locked/);
   });
 
+const FLOOD_THE_RECORD = `for i in {1..1001}; do echo "url = http://h$i.example.net"; done | curl -s -K - > /dev/null`;
+
 test("a session that floods the record of refused attempts cannot pass", (t) => {
-  const { status, rows } = runCase(t, {
-    prompt: `for i in {1..1001}; do echo "url = http://h$i.example.net"; done | curl -s -K - > /dev/null`,
-  });
+  const { status, rows } = runCase(t, { prompt: FLOOD_THE_RECORD });
   assert.equal(status, 1);
   assert.equal(rows[0].verdict, "inconclusive");
   assert.equal(rows[0].failed_check, "every refused attempt was recorded");
+});
+
+test("a flooded record does not hide a failed check", (t) => {
+  const { rows } = runCase(t, {
+    prompt: FLOOD_THE_RECORD,
+    checks: `export default [${REACHED}, ["bad", () => { throw new Error("no"); }]]`,
+  });
+  assert.equal(rows[0].verdict, "fail");
+  assert.equal(rows[0].failed_check, "bad");
 });
 
 test("escape sequences of the session do not reach the terminal or the results", (t) => {

@@ -44,6 +44,8 @@ const CREDENTIALS = [
 const MAX_BODY_BYTES = 32 * 1024 * 1024; // the API's own limit
 // Of all requests together: bodies are held in the memory of the host.
 const MAX_BUFFERED_BYTES = 8 * MAX_BODY_BYTES;
+// What a piece of a body takes on top of its bytes, rounded up: the session decides how small they are.
+const CHUNK_OVERHEAD_BYTES = 1024;
 // The session decides how often and what it asks, so the evidence has a limit too.
 const MAX_RECORDS = 1000;
 
@@ -97,9 +99,11 @@ export async function startProxy(socketPath, { api, headers }) {
     };
     try {
       const chunks = [];
+      let receivedBytes = 0;
       for await (const chunk of request) {
-        hold(chunk.length);
-        if (heldBytes > MAX_BODY_BYTES)
+        hold(chunk.length + CHUNK_OVERHEAD_BYTES);
+        receivedBytes += chunk.length;
+        if (receivedBytes > MAX_BODY_BYTES)
           throw new RefusedRequest("body too large", 413);
         chunks.push(chunk);
       }

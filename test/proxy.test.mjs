@@ -237,6 +237,26 @@ test("requests that wait for the API count towards the memory limit", async (t) 
   assert.deepEqual([...proxy.refusedRequests], ["too much at once"]);
 });
 
+test("a body in very many pieces counts for the memory the pieces take", async (t) => {
+  const { socketPath, received } = await start(t);
+  const MANY = 300_000;
+  const status = await new Promise((resolve, reject) => {
+    const client = connect(socketPath, () =>
+      client.write(
+        "POST /v1/messages HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\n" +
+          "1\r\n \r\n".repeat(MANY),
+      ),
+    );
+    client.once("data", (data) => {
+      resolve(data.toString().split(" ")[1]);
+      client.destroy();
+    });
+    client.on("error", reject);
+  });
+  assert.equal(status, "413");
+  assert.equal(received.length, 0);
+});
+
 test("one bad request gets an answer and does not end the proxy", async (t) => {
   const { post, received, socketPath } = await start(t);
   const DEEP = 200_000;
